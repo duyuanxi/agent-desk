@@ -1,0 +1,23 @@
+{
+  "name": "agent-desk-widget",
+  "version": "0.9.1",
+  "private": true,
+  "description": "Windows 桌面 Agent 工作台",
+  "main": "src/main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test",
+    "package": "node scripts/package.cjs",
+    "installer": "node scripts/installer.cjs"
+  },
+  "devDependencies": {
+    "7zip-bin": "5.2.0",
+    "electron": "45.7.0"
+  },
+  "dependencies": {
+    "@xterm/headless": "6.0.0",
+    "koffi": "3.5.0",
+    "node-pty": "1.1.0",
+    "smol-toml": "1.9.1"
+  }
+}

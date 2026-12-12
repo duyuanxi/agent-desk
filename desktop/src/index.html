@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'">
+  <title>Agent Desk</title>
+  <link rel="stylesheet" href="widget.css">
+  <script defer src="widget.js"></script>
+</head>
+<body>
+  <div class="widget">
+    <header class="window-bar">
+      <div class="wordmark" title="拖动移动小组件"><span class="brand-mark" aria-hidden="true"></span><span>Agent Desk</span></div>
+      <button class="compact" id="summary" type="button" aria-label="展开额度" hidden></button>
+      <div class="window-buttons">
+        <button class="window-button icon-pin" id="pin" type="button" title="窗口置顶" aria-label="窗口置顶" aria-pressed="false"></button>
+        <button class="window-button icon-fold" id="fold" type="button" aria-label="收起" aria-expanded="true" aria-controls="body"></button>
+        <button class="window-button icon-hide" id="hide" type="button" title="隐藏到托盘" aria-label="隐藏到托盘"></button>
+      </div>
+    </header>
+
+    <main id="body">
+      <nav class="tabs" role="tablist" aria-label="工作台页面">
+        <button type="button" id="tab-quota" role="tab" aria-selected="true" aria-controls="quota">额度</button>
+        <button type="button" id="tab-ideas" role="tab" aria-selected="false" aria-controls="ideas" tabindex="-1">想法</button>
+        <button type="button" id="tab-projects" role="tab" aria-selected="false" aria-controls="projects" tabindex="-1">项目</button>
+      </nav>
+
+      <section id="quota" class="view" role="tabpanel" aria-labelledby="tab-quota">
+        <div class="view-heading">
+          <h1>剩余额度</h1>
+          <button id="refresh" class="quiet-button" type="button"><span aria-hidden="true">↻</span> 刷新</button>
+        </div>
+        <div class="cards" id="quota-cards"></div>
+      </section>
+
+      <section id="ideas" class="view" role="tabpanel" aria-labelledby="tab-ideas" hidden>
+        <div class="view-heading" id="ideas-heading">
+          <h1>想法</h1>
+          <button id="archive-toggle" class="quiet-button" type="button" aria-pressed="false">查看归档</button>
+        </div>
+        <form id="composer">
+          <label class="sr-only" for="idea-text">记录一个想法</label>
+          <textarea id="idea-text" rows="2" maxlength="8000" placeholder="写下想法，或交给 DeepSeek 整理…" required></textarea>
+          <div class="compose-controls">
+            <span>回车保存 · Shift + 回车换行</span>
+            <button id="cancel-edit" class="quiet-button" type="button" hidden>取消</button>
+            <button id="organize-current" class="quiet-button" type="button">AI 整理</button>
+            <button id="save-idea" class="primary-button" type="submit">保存</button>
+          </div>
+        </form>
+        <div class="cards" id="idea-cards"></div>
+        <dialog id="idea-organizer" aria-labelledby="organizer-heading">
+          <div class="view-heading">
+            <h1 id="organizer-heading">扩充与导入</h1>
+            <button id="organizer-back" class="quiet-button" type="button">返回想法</button>
+          </div>
+          <div class="card organize-source">
+            <ol class="idea-map" aria-label="想法操作流程">
+              <li><strong>原始想法</strong><p id="organizer-source" class="idea-text"></p></li>
+              <li><strong>扩充分支</strong><div id="idea-branches" class="idea-branches" hidden></div></li>
+              <li><strong>采纳后导入 Agent</strong></li>
+            </ol>
+            <div id="organizer-provider-fields" hidden>
+              <label for="organizer-provider">整理模型</label>
+              <select id="organizer-provider"></select>
+              <p id="organizer-provider-note" class="detail"></p>
+              <button id="organizer-run" class="primary-button" type="button">生成扩充分支</button>
+            </div>
+          </div>
+          <form id="organizer-draft" class="organizer-form" hidden>
+            <div class="card">
+              <label for="organizer-title">项目与对话标题</label>
+              <input id="organizer-title" maxlength="60" required>
+              <label for="organizer-brief">整理稿</label>
+              <textarea id="organizer-brief" maxlength="3000" rows="3" required></textarea>
+              <label for="organizer-steps">下一步 <span class="meta">每行一项，最多三项</span></label>
+              <textarea id="organizer-steps" rows="2"></textarea>
+            </div>
+            <div class="card">
+              <div class="target-selects">
+                <div>
+                  <label for="organizer-mode">项目去向</label>
+                  <select id="organizer-mode">
+                    <option value="existing">加入现有项目</option>
+                    <option value="new">新建项目</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="organizer-agent">打开的 Agent</label>
+                  <select id="organizer-agent"></select>
+                </div>
+              </div>
+              <div id="organizer-projects">
+                <label for="organizer-existing">现有项目</label>
+                <select id="organizer-existing"></select>
+              </div>
+              <button id="organizer-folder" class="quiet-button" type="button">浏览项目文件夹</button>
+              <p id="organizer-target" class="detail" hidden></p>
+            </div>
+            <button id="organizer-launch" class="primary-button" type="submit" disabled>创建并打开对话</button>
+          </form>
+          <p id="organizer-status" class="detail" role="status"></p>
+          <div id="organizer-receipt" class="card organizer-form" hidden>
+            <p id="organizer-result"></p>
+            <p id="organizer-note" class="detail"></p>
+            <button id="organizer-retry" class="primary-button" type="button" hidden>重试打开对话</button>
+          </div>
+        </dialog>
+      </section>
+
+      <section id="projects" class="view" role="tabpanel" aria-labelledby="tab-projects" hidden>
+        <div class="view-heading">
+          <h1>Agent 项目</h1>
+          <div class="project-actions">
+            <button id="refresh-projects" class="quiet-button" type="button"><span aria-hidden="true">↻</span> 刷新</button>
+            <button id="open-handoffs" class="quiet-button" type="button">历史交接</button>
+          </div>
+        </div>
+        <div class="cards" id="project-cards"></div>
+        <dialog id="handoff-dialog" aria-labelledby="handoff-heading">
+          <form method="dialog" class="view-heading">
+            <h2 id="handoff-heading">项目交接</h2><button class="quiet-button">关闭</button>
+          </form>
+          <label for="handoff-session">本机对话</label>
+          <select id="handoff-session"></select>
+          <p class="detail">选中的对话片段会发送给 DeepSeek，生成同项目的交接记录。</p>
+          <button id="handoff-summarize" class="primary-button" type="button">提炼并同步</button>
+          <div id="handoff-local" class="detail"></div>
+          <div id="handoff-result" class="detail" role="status"></div>
+        </dialog>
+      </section>
+    </main>
+    <p id="notice" role="status" hidden></p>
+  </div>
+</body>
+</html>
