@@ -118,7 +118,14 @@ async function start() {
   }
 
   const agents = agentLaunch(settings.get, url => shell.openExternal(url), text => clipboard.writeText(text));
-  const ideas = ideaProjects({ board, planNewProject: store.planNewProject }, agents, path.join(app.getPath('documents'), 'Agent Desk Projects'));
+  let projectRoot;
+  try {
+    projectRoot = app.getPath('documents');
+  } catch {
+    // Windows can have an unavailable or redirected Documents folder.
+    projectRoot = app.getPath('home');
+  }
+  const ideas = ideaProjects({ board, planNewProject: store.planNewProject }, agents, path.join(projectRoot, 'Agent Desk Projects'));
 
   function prefer(patch) {
     settings.update(() => patch).catch(error => console.error('Widget preferences:', error.code || error.name));
