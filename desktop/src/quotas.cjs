@@ -4,10 +4,15 @@ const { stripVTControlCharacters } = require('node:util');
 const { findCli, runCli, jsonObjects, rpcSession, connected, percent } = require('./cli.cjs');
 const { readAgy, readGrok, readKimi, readMinimax } = require('./provider-quotas.cjs');
 const { version } = require('../package.json');
-
 const { readDeepSeek } = require('./deepseek.cjs');
+const { localUsage } = require('./local-usage.cjs');
 
 const providers = [
+  { id: 'workbuddy', name: 'WorkBuddy', short: 'WB', offline: true, query: localUsage('workbuddy') },
+  { id: 'codebuddy', name: 'CodeBuddy', short: 'CB', offline: true, query: localUsage('codebuddy') },
+  { id: 'qoder', name: 'Qoder / Qoder CN', short: 'Qo', offline: true, query: localUsage('qoder') },
+  { id: 'trae', name: 'TRAE CLI', short: 'Tr', offline: true, query: localUsage('trae') },
+  { id: 'commandcode', name: 'Command Code', short: 'Cmd', offline: true, query: localUsage('commandcode') },
   { id: 'codex', name: 'Codex', short: 'Cx', file: 'codex', query: readCodex },
   { id: 'deepseek', name: 'DeepSeek', short: 'DS', query: readDeepSeek },
   { id: 'claude', name: 'Claude Code', short: 'CC', file: 'claude', query: readClaude },
@@ -121,16 +126,40 @@ async function readClaude(executable, cwd) {
   return groups.length ? connected(groups) : connected([], 'Claude Code 当前登录方式未返回订阅额度。');
 }
 
-function quotaService(cwd, loadSettings, updateSettings, publish) {
+function quotaService(cwd, loadSettings, updateSettings, publish, readCredits) {
   const states = new Map();
   const inFlight = new Map();
+  const resetTimers = new Map();
   let lastRefresh = 0;
+  let refreshTask;
+  const enabled = id => !loadSettings().disabledProviders?.includes(id);
   const list = () => ({
-    items: providers.flatMap(({ id }) => states.has(id) ? [states.get(id)] : []),
-    checking: inFlight.size > 0
+    items: providers.flatMap(({ id }) => enabled(id) && states.has(id) ? [states.get(id)] : []),
+    checking: Boolean(refreshTask) || inFlight.size > 0
   });
 
+  function scheduleReset(provider) {
+    const id = provider.id;
+    clearTimeout(resetTimers.get(id));
+    resetTimers.delete(id);
+    const snapshot = states.get(id)?.snapshot;
+    if (!snapshot || loadSettings().refreshMinutes === 0) return;
+    const now = Date.now();
+    const next = Math.min(...snapshot.groups.flatMap(group => group.windows)
+      .map(window => window.resetAt).filter(at => Number.isFinite(at) && at > now));
+    // A regular check will replace the timer for more distant resets.
+    if (next - now > 24 * 3600000) return;
+    const timer = setTimeout(async () => {
+      await refreshTask?.catch(() => {});
+      if (resetTimers.get(id) !== timer || loadSettings().refreshMinutes === 0) return;
+      resetTimers.delete(id);
+      await refreshOne(provider)?.catch(() => {});
+    }, next - now + 1000);
+    resetTimers.set(id, timer);
+  }
+
   function refreshOne(provider) {
+    if (!enabled(provider.id)) return;
     if (inFlight.has(provider.id)) return inFlight.get(provider.id);
     const attempt = Promise.resolve().then(async () => {
       const settings = loadSettings();
@@ -140,6 +169,11 @@ function quotaService(cwd, loadSettings, updateSettings, publish) {
       try {
         if (!provider.file) {
           result = await provider.query();
+          if (provider.id === 'workbuddy' && readCredits && settings.workBuddyConnected) {
+            const credits = await readCredits().catch(() => null);
+            result = { groups: [], ...result, credits,
+              message: credits === null ? '积分未读取，请检查网络或重新连接官方套餐页。' : null };
+          }
         } else {
           const sandbox = path.join(cwd, provider.id);
           await mkdir(sandbox, { recursive: true });
@@ -149,11 +183,14 @@ function quotaService(cwd, loadSettings, updateSettings, publish) {
       } catch {
         // Only a fresh positive authentication or quota response may create a card.
       }
-      const snapshot = result?.groups.length || result?.balances?.length
-        ? { groups: result.groups, balances: result.balances, checkedAt: Date.now() } : null;
-      if (result) {
+      const previous = states.get(provider.id)?.snapshot;
+      const snapshot = result?.groups.length || result?.balances?.length || result?.usage || Number.isFinite(result?.credits)
+        ? { groups: result.groups, balances: result.balances, credits: result.credits, usage: result.usage, checkedAt: Date.now() } : null;
+      if (result && enabled(provider.id)) {
+        const stale = provider.id !== 'workbuddy' && !snapshot && previous && Date.now() - previous.checkedAt < 3600000;
         states.set(provider.id, { id: provider.id, name: provider.name, short: provider.short,
-          status: snapshot ? 'live' : 'unavailable', snapshot, message: result.message });
+          status: snapshot ? 'live' : stale ? 'stale' : 'unavailable',
+          snapshot: snapshot || (stale ? previous : null), message: result.message });
       } else {
         states.delete(provider.id);
       }
@@ -164,6 +201,7 @@ function quotaService(cwd, loadSettings, updateSettings, publish) {
       }
     }).finally(() => {
       inFlight.delete(provider.id);
+      scheduleReset(provider);
       publish(list());
     });
     inFlight.set(provider.id, attempt);
@@ -172,17 +210,49 @@ function quotaService(cwd, loadSettings, updateSettings, publish) {
   }
 
   function refresh() {
+    if (refreshTask) return refreshTask;
     lastRefresh = Date.now();
-    return Promise.allSettled(providers.map(refreshOne));
+    refreshTask = Promise.resolve().then(async () => {
+      const local = Promise.allSettled(providers.filter(item => !item.file).map(refreshOne));
+      // Only one CLI probe at a time. Local readers can run alongside it.
+      for (const provider of providers.filter(item => item.file)) {
+        await refreshOne(provider)?.catch(() => {});
+      }
+      await local;
+    }).finally(() => {
+      refreshTask = null;
+      publish(list());
+    });
+    return refreshTask;
   }
 
   return {
     list,
     refresh,
+    async connectedWorkBuddy(credits) {
+      const provider = providers.find(p => p.id === 'workbuddy');
+      await inFlight.get(provider.id)?.catch(() => {});
+      if (!enabled(provider.id)) return;
+      const previous = states.get(provider.id)?.snapshot;
+      if (credits === null && !previous?.usage) {
+        states.delete(provider.id);
+        publish(list());
+        return;
+      }
+      states.set(provider.id, { id: provider.id, name: provider.name, short: provider.short,
+        status: 'live', snapshot: { groups: [], ...previous, credits, checkedAt: Date.now() } });
+      publish(list());
+    },
+    applyPreferences() {
+      for (const id of states.keys()) if (!enabled(id)) states.delete(id);
+      for (const provider of providers) scheduleReset(provider);
+      publish(list());
+    },
     refreshIfOlder: interval => Date.now() - lastRefresh >= interval ? refresh() : null,
     async changeCli(id, file) {
       const provider = providers.find(entry => entry.id === id);
       if (!provider) throw new Error('额度来源无效');
+      await refreshTask?.catch(() => {});
       await inFlight.get(id)?.catch(() => {});
       await updateSettings(current => ({ cliPaths: { ...current.cliPaths, [id]: file } }));
       states.delete(id);

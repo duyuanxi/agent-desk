@@ -1,5 +1,5 @@
 const { execFile, spawn } = require('node:child_process');
-const { access } = require('node:fs/promises');
+const { access, readdir, stat } = require('node:fs/promises');
 const path = require('node:path');
 const { createInterface } = require('node:readline');
 const { promisify, stripVTControlCharacters } = require('node:util');
@@ -37,8 +37,20 @@ async function findCli(file, selected, previous, cwd) {
     // Explorer can have a different PATH from the shell that last discovered the CLI.
   }
   if (previous && path.isAbsolute(previous) && filenames.includes(path.basename(previous).toLowerCase())) {
-    await access(previous);
-    return previous;
+    if (await access(previous).then(() => true, () => false)) return previous;
+  }
+  if (file === 'codex' && process.env.LOCALAPPDATA) {
+    // Desktop updates replace the version directory even while Explorer is running.
+    const root = path.join(process.env.LOCALAPPDATA, 'OpenAI', 'Codex', 'bin');
+    const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
+    const installs = [];
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const exe = path.join(root, entry.name, 'codex.exe');
+      const info = await stat(exe).catch(() => null);
+      if (info?.isFile()) installs.push({ exe, time: info.mtimeMs });
+    }
+    if (installs.length) return installs.sort((a, b) => b.time - a.time)[0].exe;
   }
   throw new Error('未找到本机 CLI。');
 }

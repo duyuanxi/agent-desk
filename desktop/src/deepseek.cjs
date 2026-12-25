@@ -72,7 +72,28 @@ function validateDraft(value) {
   return { title, brief, steps };
 }
 
-async function organizeIdea(providerId, idea, { database, request = fetch, handoff = false } = {}) {
+async function deepSeekModels(database, request = fetch, cache = {}, remember = () => {}) {
+  return (await Promise.all(findDeepSeek(database).map(async ({ id, name, host, key, model }) => {
+    let models = [];
+    try {
+      const result = await request('https://api.deepseek.com/models', {
+        headers: { Authorization: 'Bearer ' + key }, redirect: 'error', signal: AbortSignal.timeout(8000)
+      });
+      if (result.ok) models = (await result.json()).data.map(item => item.id).filter(id => typeof id === 'string' && id);
+    } catch { /* Use the last confirmed catalog when offline. */ }
+    const online = new Set(models);
+    if (models.length) remember(id, [...models]);
+    else if (Array.isArray(cache[id])) models = cache[id].filter(item => typeof item === 'string');
+    try {
+      const file = path.join(os.homedir(), '.codex', 'cc-switch-model-catalog.json');
+      const catalog = JSON.parse(await require('node:fs/promises').readFile(file, 'utf8'));
+      models.push(...catalog.models.map(item => item.slug).filter(id => typeof id === 'string' && id.startsWith('deepseek-')));
+    } catch { /* The configured model remains usable offline. */ }
+    return [...new Set([model, ...models])].map(model => ({ providerId: id, name, host, model, local: !online.has(model) }));
+  }))).flat();
+}
+
+async function organizeIdea(providerId, idea, { database, request = fetch, handoff = false, model } = {}) {
   const source = text(idea, MAX_IDEA, '想法');
   const provider = findDeepSeek(database).find(item => item.id === providerId);
   if (!provider) throw new Error('没有找到 CC Switch 里匹配的 DeepSeek 配置。');
@@ -85,7 +106,7 @@ async function organizeIdea(providerId, idea, { database, request = fetch, hando
       headers: { Authorization: `Bearer ${provider.key}`, 'Content-Type': 'application/json' },
       signal: AbortSignal.timeout(45000),
       body: JSON.stringify({
-        model: provider.model,
+        model: model || provider.model,
         response_format: { type: 'json_object' },
         thinking: { type: 'disabled' },
         max_tokens: 1800,
@@ -130,4 +151,4 @@ async function readDeepSeek({ database, request = fetch } = {}) {
   return null;
 }
 
-module.exports = { readDeepSeek, publicProviders, organizeIdea, validateDraft, text };
+module.exports = { readDeepSeek, publicProviders, deepSeekModels, organizeIdea, validateDraft, text };

@@ -4,9 +4,16 @@ const { findCli, rpcSession } = require('./cli.cjs');
 const { version } = require('../package.json');
 const sessionIdPattern = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
+const clients = new Map([
+  ['deepseek', { name: 'DeepSeek 网页', url: 'https://chat.deepseek.com/' }],
+  ['harness', { name: 'DeepSeek Harness', exe: path.join(process.env.LOCALAPPDATA || '', 'Programs', 'DeepSeek Harness', 'DeepSeek Harness.exe') }],
+  ['workbuddy', { name: 'WorkBuddy', exe: path.join(process.env.ProgramFiles || '', 'WorkBuddy', 'WorkBuddy.exe') }],
+  ['doubao', { name: '豆包工作流', exe: path.join(process.env.LOCALAPPDATA || '', 'Doubao', 'Application', 'Doubao.exe') }]
+]);
 const agentChoices = [
   { id: 'codex', name: 'Codex' },
-  { id: 'claude', name: 'Claude Code' }
+  { id: 'claude', name: 'Claude Code' },
+  ...Array.from(clients, ([id, client]) => ({ id, name: client.name, clipboard: true }))
 ];
 
 function requireResult(packet, message) {
@@ -87,6 +94,11 @@ function agentLaunch(loadSettings, openExternal, copyDraft) {
   async function prepare(agent, unsent = false) {
     const choice = agentChoices.find(item => item.id === agent);
     if (!choice) throw new Error('请选择一个 Agent。');
+    if (clients.has(agent)) {
+      const client = clients.get(agent);
+      if (client.exe && !require('node:fs').existsSync(client.exe)) throw new Error('本机未找到 ' + choice.name);
+      return { agent, agentLabel: choice.name };
+    }
     if (agent === 'codex' && unsent) return { agent, agentLabel: choice.name };
     const settings = loadSettings();
     const trustedDirectory = path.dirname(process.execPath);
@@ -104,18 +116,37 @@ function agentLaunch(loadSettings, openExternal, copyDraft) {
     return openExternal(`codex://threads/${sessionId}`);
   }
 
+  async function sendDraft(id, prompt, directory) {
+    const client = clients.get(id);
+    if (!client) throw new Error('请选择有效的客户端。');
+    if (client.url) await openExternal(client.url);
+    else await new Promise((resolve, reject) => {
+      const child = spawn(client.exe, [], { cwd: directory, detached: true, stdio: 'ignore' });
+      child.once('error', () => reject(new Error('无法打开 ' + client.name)));
+      child.once('spawn', () => { child.unref(); resolve(); });
+    });
+    copyDraft((id === 'doubao' ? '请按工作流梳理输入、处理步骤、输出和验收条件。\n' : '') + prompt);
+    return { surface: client.name, draftCopied: true };
+  }
+
   return {
-    prepare,
+    prepare, sendDraft,
     async open(entry) {
+      if (clients.has(entry.agent)) {
+        const goal = entry.created ? '规划这个新项目' : '认领已有项目中的这项任务';
+        return sendDraft(entry.agent, '请先' + goal + '，等我确认再执行。\n项目目录：' + entry.directory + '\n\n' + entry.content, entry.directory);
+      }
       if (entry.unsent) {
-        const prompt = '我想启动这个项目。请先梳理目标与实施计划，等我确认后再执行。\n\n' + entry.content;
+        const goal = entry.created ? '我想启动这个项目。' :
+          '请认领当前项目的这项任务，先检查已有进度和交接记录，说明如何接续现有工作。';
+        const prompt = goal + '请先梳理目标与实施计划，等我确认后再执行。\n\n' + entry.content;
         if (entry.agent === 'codex') {
           const link = new URL('codex://new');
           link.searchParams.set('path', entry.directory);
           link.searchParams.set('prompt', prompt);
           if (link.href.length > 2000) {
             const note = path.relative(entry.directory, entry.note).split(path.sep).join('/');
-            link.searchParams.set('prompt', `我想启动「${entry.title}」。请读取 ${note} 中的目标和要求，先拟定计划，等我确认后再执行。`);
+            link.searchParams.set('prompt', `${goal}请读取 ${note} 中的目标和要求，先拟定计划，等我确认后再执行。`);
           }
           await openExternal(link.href);
           return { surface: 'Codex 桌面端' };

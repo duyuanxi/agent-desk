@@ -74,12 +74,17 @@ function ideaProjects(store, agents, defaultParent) {
     if (!entry) throw new Error('找不到待打开的项目，请回到整理稿。');
     if (entry.opening) return entry.opening;
     entry.opening = (async () => {
-      const result = { id, directory: entry.directory, note: entry.note, title: entry.title };
+      const result = { id, agent: entry.agentLabel, created: entry.created, directory: entry.directory, note: entry.note, title: entry.title };
       try {
-        if (entry.created && !entry.projectionSaved) {
+        if (!entry.projectionSaved) {
+          if (!entry.created && store.assignTask) {
+            await store.assignTask({ id, agent: entry.agentLabel, directory: entry.directory,
+              task: entry.draft.title, note: entry.note });
+          }
           await store.planNewProject({
-            agent: entry.agentLabel, directory: entry.directory, title: entry.title,
-            summary: entry.draft.brief, steps: entry.draft.steps
+            agent: entry.agentLabel, directory: entry.directory,
+            title: entry.created ? entry.title : path.basename(entry.directory),
+            summary: entry.draft.brief, steps: entry.draft.steps.length ? entry.draft.steps : [entry.draft.title]
           });
           entry.projectionSaved = true;
         }

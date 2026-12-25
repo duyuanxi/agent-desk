@@ -6,6 +6,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'">
   <title>Agent Desk</title>
   <link rel="stylesheet" href="widget.css">
+  <script defer src="reset-time.js"></script>
   <script defer src="widget.js"></script>
 </head>
 <body>
@@ -14,6 +15,7 @@
       <div class="wordmark" title="拖动移动小组件"><span class="brand-mark" aria-hidden="true"></span><span>Agent Desk</span></div>
       <button class="compact" id="summary" type="button" aria-label="展开额度" hidden></button>
       <div class="window-buttons">
+        <button id="settings-button" class="window-button gear" type="button" title="设置" aria-label="设置">⚙</button>
         <button class="window-button icon-pin" id="pin" type="button" title="窗口置顶" aria-label="窗口置顶" aria-pressed="false"></button>
         <button class="window-button icon-fold" id="fold" type="button" aria-label="收起" aria-expanded="true" aria-controls="body"></button>
         <button class="window-button icon-hide" id="hide" type="button" title="隐藏到托盘" aria-label="隐藏到托盘"></button>
@@ -29,7 +31,7 @@
 
       <section id="quota" class="view" role="tabpanel" aria-labelledby="tab-quota">
         <div class="view-heading">
-          <h1>剩余额度</h1>
+          <h1>额度与用量</h1>
           <button id="refresh" class="quiet-button" type="button"><span aria-hidden="true">↻</span> 刷新</button>
         </div>
         <div class="cards" id="quota-cards"></div>
@@ -42,7 +44,7 @@
         </div>
         <form id="composer">
           <label class="sr-only" for="idea-text">记录一个想法</label>
-          <textarea id="idea-text" rows="2" maxlength="8000" placeholder="写下想法，或交给 DeepSeek 整理…" required></textarea>
+          <textarea id="idea-text" rows="2" maxlength="8000" placeholder="写下想法，选择模型或客户端整理…" required></textarea>
           <div class="compose-controls">
             <span>回车保存 · Shift + 回车换行</span>
             <button id="cancel-edit" class="quiet-button" type="button" hidden>取消</button>
@@ -63,10 +65,15 @@
               <li><strong>采纳后导入 Agent</strong></li>
             </ol>
             <div id="organizer-provider-fields" hidden>
-              <label for="organizer-provider">整理模型</label>
+              <label for="organizer-provider">整理模型或客户端</label>
               <select id="organizer-provider"></select>
               <p id="organizer-provider-note" class="detail"></p>
               <button id="organizer-run" class="primary-button" type="button">生成扩充分支</button>
+              <div id="client-result" hidden>
+                <label for="client-json">粘贴客户端返回的 JSON</label>
+                <textarea id="client-json" rows="3" maxlength="16000"></textarea>
+                <button type="button" class="quiet-button" id="import-client">生成可采纳分支</button>
+              </div>
             </div>
           </div>
           <form id="organizer-draft" class="organizer-form" hidden>
@@ -83,7 +90,7 @@
                 <div>
                   <label for="organizer-mode">项目去向</label>
                   <select id="organizer-mode">
-                    <option value="existing">加入现有项目</option>
+                    <option value="existing">认领现有项目任务</option>
                     <option value="new">新建项目</option>
                   </select>
                 </div>
@@ -112,8 +119,9 @@
 
       <section id="projects" class="view" role="tabpanel" aria-labelledby="tab-projects" hidden>
         <div class="view-heading">
-          <h1>Agent 项目</h1>
+          <h1>项目</h1>
           <div class="project-actions">
+            <button id="project-create" class="primary-button" type="button">新建 / 认领</button>
             <button id="refresh-projects" class="quiet-button" type="button"><span aria-hidden="true">↻</span> 刷新</button>
             <button id="open-handoffs" class="quiet-button" type="button">历史交接</button>
           </div>
@@ -132,6 +140,57 @@
         </dialog>
       </section>
     </main>
+    <dialog id="preferences" aria-labelledby="settings-title">
+      <form id="preferences-form">
+        <header class="view-heading">
+          <h1 id="settings-title">设置</h1>
+          <button type="button" id="preferences-cancel" class="quiet-button">取消</button>
+        </header>
+        <div class="settings-body">
+          <h2>迷你浮条</h2>
+          <div class="card settings-fields">
+            <label>位置<select id="placement">
+              <option value="bottom">右下角 · 任务栏上方</option>
+              <option value="top">右上角</option>
+              <option value="custom">跟随拖动位置</option>
+            </select></label>
+            <label>轮播间隔<select id="rotation">
+              <option value="3">3 秒</option><option value="5">5 秒</option>
+              <option value="10">10 秒</option><option value="15">15 秒</option>
+              <option value="0">关闭轮播</option>
+            </select></label>
+            <label>折叠后仅显示图标<input id="icon-only" type="checkbox"></label>
+            <label>轮播包含今日 Token 用量<input id="rotate-usage" type="checkbox"></label>
+          </div>
+          <h2>自动扫描</h2>
+          <div class="card settings-fields">
+            <label>刷新间隔<select id="refresh-minutes">
+              <option value="0">仅手动</option><option value="5">5 分钟</option>
+              <option value="10">10 分钟</option><option value="15">15 分钟</option>
+              <option value="30">30 分钟</option><option value="60">60 分钟</option>
+            </select></label>
+            <label>低额度提醒<select id="low-quota">
+              <option value="0">关闭</option><option value="5">5%</option>
+              <option value="10">10%</option><option value="20">20%</option>
+            </select></label>
+          </div>
+          <h2>额度来源</h2>
+          <div class="card provider-list" id="live-providers"></div>
+          <h2>本机用量</h2>
+          <div class="card provider-list" id="local-providers"></div>
+          <h2>高级分析</h2>
+          <div class="card">
+            <button class="quiet-button" type="button" id="open-analytics">打开 VibeBar</button>
+            <p class="detail">在独立窗口查看模型与请求速度、生成分享图和年度回顾。打开后会出现独立托盘图标。</p>
+          </div>
+        </div>
+        <footer>
+          <span id="settings-status" role="status"></span>
+          <button class="quiet-button" id="scan-now" type="button">保存并扫描</button>
+          <button class="primary-button" type="submit">保存</button>
+        </footer>
+      </form>
+    </dialog>
     <p id="notice" role="status" hidden></p>
   </div>
 </body>

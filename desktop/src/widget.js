@@ -2,7 +2,7 @@ const api = window.agentDesk;
 const el = id => document.getElementById(id);
 const date = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const tabs = [...document.querySelectorAll('[role="tab"]')];
-const quotaLabels = { live: '已更新', unavailable: '已登录' };
+const quotaLabels = { live: '已更新', unavailable: '已登录', stale: '上次数据' };
 const projectLabels = { planned: '计划中', in_progress: '进行中', done: '已完成' };
 const todoStates = {
   pending: { label: '待办', mark: '' },
@@ -53,7 +53,9 @@ function errorMessage(error) {
     .replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '');
 }
 
-function setWidget({ collapsed, pinned, hoverEnabled }) {
+function setWidget({ collapsed, pinned, hoverEnabled, rotation = 5, iconOnly = false, rotateUsage = false }) {
+  displayOptions = { rotation, iconOnly, rotateUsage };
+  document.body.classList.toggle('icon-only', iconOnly);
   const wasCollapsed = el('body').hidden;
   document.body.classList.toggle('folded', collapsed);
   el('body').hidden = collapsed;
@@ -68,9 +70,11 @@ function setWidget({ collapsed, pinned, hoverEnabled }) {
   el('pin').setAttribute('aria-label', el('pin').title);
   if (collapsed) {
     el('notice').hidden = true;
-    reportCompactWidth();
-  } else if (wasCollapsed) {
-    refreshVisibleBoard();
+    renderCompact();
+  } else {
+    clearInterval(rotationTimer);
+    updateResetTimes();
+    if (wasCollapsed) refreshVisibleBoard();
   }
 }
 
@@ -89,12 +93,14 @@ async function toggle(action, fromSummary = false) {
 }
 
 function activate(tab, focus = false) {
+  if (tab.id === 'tab-ideas') void api.warmModels();
   for (const other of tabs) {
     other.setAttribute('aria-selected', String(other === tab));
     other.tabIndex = other === tab ? 0 : -1;
     el(other.getAttribute('aria-controls')).hidden = other !== tab;
   }
   if (focus) tab.focus();
+  updateResetTimes();
   refreshVisibleBoard();
 }
 
@@ -113,6 +119,17 @@ for (const [index, tab] of tabs.entries()) {
   });
 }
 
+function updateResetTimes() {
+  if (document.hidden || el('body').hidden || el('quota').hidden) return;
+  const now = Date.now();
+  for (const clock of el('quota-cards').querySelectorAll('time.reset')) {
+    const value = resetTime(Date.parse(clock.dateTime), now);
+    if (!value) continue;
+    clock.firstElementChild.textContent = value.at + ' 重置';
+    clock.lastElementChild.textContent = value.countdown;
+  }
+}
+
 function quotaLine(window) {
   const row = element('div', window.remaining <= 20 ? 'quota-line low' : 'quota-line');
   const remaining = element('strong', 'quota-remaining', `${window.remaining}%`);
@@ -120,9 +137,17 @@ function quotaLine(window) {
   meter.max = 100;
   meter.value = window.remaining;
   meter.setAttribute('aria-label', `${window.label}剩余百分比`);
-  const reset = window.resetAt ? date.format(window.resetAt) : window.resetLabel;
-  row.append(element('span', 'quota-label', window.label), remaining, meter,
-    element('span', 'reset', reset ? `重置 · ${reset}` : '重置时间未提供'));
+  row.append(element('span', 'quota-label', window.label), remaining, meter);
+  const value = resetTime(window.resetAt);
+  if (value) {
+    const clock = element('time', 'reset');
+    clock.dateTime = new Date(window.resetAt).toISOString();
+    clock.title = new Date(window.resetAt).toLocaleString('zh-CN', { hour12: false }) + ' 重置（本地时间）';
+    clock.append(element('strong', '', value.at + ' 重置'), element('span', '', value.countdown));
+    row.append(clock);
+  } else {
+    row.append(element('span', 'reset', window.resetLabel ? '重置 · ' + window.resetLabel : '重置时间未提供'));
+  }
   return row;
 }
 
@@ -130,37 +155,65 @@ function balanceText({ currency, amount }) {
   return (currency === 'CNY' ? '¥' : '$') + amount;
 }
 
-function reportCompactWidth() {
+let displayOptions = { rotation: 5, iconOnly: false, rotateUsage: false };
+let quotaItems = [];
+let checkingQuotas = false;
+let rotationTimer;
+let currentProvider;
+const shortNumber = new Intl.NumberFormat('zh-CN', { notation: 'compact', maximumFractionDigits: 1 });
+
+function renderCompact() {
+  clearInterval(rotationTimer);
   if (!document.body.classList.contains('folded')) return;
-  const bar = document.querySelector('.window-bar');
-  const style = getComputedStyle(bar);
-  const children = [...bar.children].filter(child => !child.hidden);
-  const items = children.map(child => {
-    const css = getComputedStyle(child);
-    return child.scrollWidth + parseFloat(css.marginLeft)
-      + (css.marginRight === 'auto' ? 0 : parseFloat(css.marginRight));
+  const summary = el('summary');
+  if (displayOptions.iconOnly) {
+    summary.replaceChildren(element('span', 'brand-mark'));
+    return;
+  }
+  const entries = quotaItems.flatMap(provider => {
+    if (provider.status === 'stale') return [];
+    const snapshot = provider.snapshot;
+    const first = snapshot?.groups[0]?.windows[0];
+    const balance = snapshot?.balances?.[0];
+    let value;
+    if (Number.isFinite(snapshot?.credits)) value = snapshot.credits + ' 分';
+    else if (first) value = first.remaining + '%';
+    else if (balance) value = balanceText(balance);
+    else if (snapshot?.usage && displayOptions.rotateUsage) value = shortNumber.format(snapshot.usage.today) + ' T';
+    if (!value) return [];
+    const name = Number.isFinite(snapshot?.credits) ? 'WB' : provider.name.length <= 8 ? provider.name : provider.short;
+    if (Number.isFinite(snapshot?.credits)) return [{ id: provider.id, name, value, title: 'WorkBuddy · 剩余积分' }];
+    return [{ id: provider.id, name, value, title: provider.name + ' · ' + (first?.label || (balance ? '余额' : '今日 Token')) }];
   });
-  // The window controls use an automatic margin to absorb spare space.
-  items[items.length - 1] = children.at(-1).scrollWidth;
-  const width = items.reduce((total, item) => total + item, 0)
-    + parseFloat(style.paddingLeft) + parseFloat(style.paddingRight)
-    + parseFloat(style.columnGap) * (children.length - 1) + 2;
-  void api.compactWidth(Math.max(220, Math.ceil(width)));
+  if (!entries.length) {
+    summary.replaceChildren(element('b', 'compact-name', checkingQuotas ? '正在扫描…' : '查看用量'));
+    return;
+  }
+  let index = Math.max(0, entries.findIndex(item => item.id === currentProvider));
+  function display(rolling) {
+    const item = entries[index];
+    currentProvider = item.id;
+    summary.title = item.title + ' ' + item.value;
+    summary.classList.toggle('roll', rolling);
+    summary.replaceChildren(element('b', 'compact-name', item.name), element('b', 'compact-value', item.value));
+  }
+  display(false);
+  if (entries.length > 1 && displayOptions.rotation) {
+    rotationTimer = setInterval(() => {
+      index = (index + 1) % entries.length;
+      display(true);
+    }, displayOptions.rotation * 1000);
+  }
 }
 
 function showQuotas({ items: providers, checking }) {
+  quotaItems = providers;
+  checkingQuotas = checking;
   el('refresh').disabled = checking;
-  const compact = providers.map(provider => {
-    const first = provider.snapshot?.groups[0]?.windows[0];
-    const balance = provider.snapshot?.balances?.[0];
-    const summary = element('span');
-    summary.title = provider.name;
-    summary.append(element('b', 'compact-name', provider.short),
-      element('b', 'compact-value', balance ? balanceText(balance) : first ? `${first.remaining}%` : '—'));
-    return summary;
-  });
-  if (!providers.length) compact.push(element('span', 'compact-name', checking ? '查询中' : '额度'));
-  const cards = providers.map(provider => {
+  renderCompact();
+  updateDetection();
+  const ordered = [...providers].sort((a, b) => Number(!!a.snapshot?.usage) - Number(!!b.snapshot?.usage));
+  const cards = ordered.map(provider => {
     const { id, name, short, status, snapshot, message } = provider;
     const card = element('article', 'card');
     const head = element('div', 'card-head');
@@ -168,6 +221,25 @@ function showQuotas({ items: providers, checking }) {
     symbol.setAttribute('aria-hidden', 'true');
     head.append(symbol, element('h2', 'provider-name', name), element('span', `source-status ${status}`, quotaLabels[status]));
     card.append(head);
+    if (id === 'workbuddy') {
+      const line = element('div', 'balance-line');
+      const linked = Number.isFinite(snapshot?.credits);
+      line.append(linked ? element('span', 'quota-label', '剩余积分') : button('连接积分', () => api.connectWorkBuddy()),
+        element('strong', 'balance-value', linked ? snapshot.credits.toLocaleString('zh-CN') + ' 分' : '—'));
+      card.append(line);
+      if (!linked) card.append(element('p', 'detail', '使用同一账号登录官方套餐页，读取可用积分后窗口会自动关闭。'));
+    }
+    if (snapshot?.usage) {
+      const usage = snapshot.usage;
+      const counts = element('div', 'local-counts');
+      for (const [label, value] of [['今日 Token', usage.today], ['累计 Token', usage.total], ['请求', usage.requests]]) {
+        const metric = element('div', 'meta', label);
+        metric.append(element('strong', '', value.toLocaleString('zh-CN')));
+        counts.append(metric);
+      }
+      card.append(counts, element('p', 'detail',
+        `本地记录 · 缓存命中 ${usage.cached.toLocaleString('zh-CN')} Token · 最近 ${date.format(usage.last)}`));
+    }
     for (const balance of snapshot?.balances || []) {
       const line = element('div', 'balance-line');
       line.append(element('span', 'quota-label', 'API 余额 · ' + balance.currency),
@@ -184,14 +256,12 @@ function showQuotas({ items: providers, checking }) {
       const stamp = head.querySelector('.source-status');
       stamp.textContent = new Date(snapshot.checkedAt).toLocaleTimeString('zh-CN', {
         hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
-      }) + ' 更新';
+      }) + (status === 'stale' ? ' 缓存' : ' 更新');
       stamp.title = date.format(snapshot.checkedAt);
     }
     if (message) card.append(element('p', 'detail', message));
     return card;
   });
-  el('summary').replaceChildren(...compact);
-  reportCompactWidth();
   el('quota-cards').replaceChildren(...(cards.length ? cards : [
     empty(checking ? '正在检查本机 CLI 登录状态…' : '没有检测到已登录的服务。')
   ]));
@@ -308,7 +378,21 @@ function renderProjects() {
     const meta = element('p', 'meta');
     meta.append('更新时间 · ', time(project.updated_at));
     content.append(meta, element('p', 'project-summary', project.summary));
+    const claims = (board.assignments || []).filter(item =>
+      item.directory === project.project_id && item.agent === project.agent);
+    if (claims.length) {
+      const details = element('details', 'assignment');
+      const summary = element('summary', '', `${project.agent} 认领记录 · ${claims.length}`);
+      details.append(summary);
+      for (const claim of claims) {
+        const line = element('p', 'idea-text', claim.task);
+        line.append(' · ', time(claim.created_at));
+        details.append(line);
+      }
+      content.append(details);
+    }
     if (project.plan.length) content.append(projectTodos(project.plan));
+    content.append(button('认领新任务', () => void startOrganizer('', project)));
     card.append(head, content);
     return card;
   });
@@ -382,19 +466,24 @@ function organizerError(error) {
   organizerMessage(errorMessage(error));
 }
 
-async function startOrganizer(source) {
+async function startOrganizer(source, target = null) {
   const value = source.trim();
-  if (!value) {
+  if (!value && !target) {
     el('idea-text').focus();
     return;
   }
-  const session = { source: value, providers: [], directory: null, busy: false, receipt: null };
+  const session = { source: value, providers: [], directory: null, busy: false, receipt: null, fromProjects: !!target };
+  if (target) activate(el('tab-ideas'));
+  el('organizer-heading').textContent = target ? '新建项目或认领任务' : '扩充与导入';
+  el('organizer-back').textContent = target ? '返回项目' : '返回想法';
+  document.querySelector('.organize-source').hidden = !!target;
+  document.querySelector('label[for="organizer-brief"]').textContent = target ? '任务目标' : '整理稿';
   organizer = session;
   el('organizer-source').textContent = value;
   el('organizer-provider-fields').hidden = true;
   el('organizer-draft').hidden = false;
   el('organizer-receipt').hidden = true;
-  el('organizer-mode').value = 'new';
+  el('organizer-mode').value = target?.project_id ? 'existing' : 'new';
   el('organizer-title').value = Array.from(value.split(/\r?\n/)[0]).slice(0, 60).join('');
   el('organizer-brief').value = Array.from(value).slice(0, 3000).join('');
   el('organizer-steps').value = '';
@@ -404,21 +493,43 @@ async function startOrganizer(source) {
   el('organizer-back').disabled = false;
   showOrganizer(true);
   updateTarget();
-  organizerMessage('正在读取 CC Switch 配置…');
+  el('client-json').value = '';
+  organizerMessage('正在读取本机模型和客户端…');
   try {
     const { providers, projects, agents } = await api.ideaOrganizer();
     if (organizer !== session) return;
-    session.providers = providers;
-    setOptions(el('organizer-provider'), providers.map(item => ({ value: item.id, label: `${item.name} · ${item.model}` })));
-    setOptions(el('organizer-agent'), agents.map(item => ({ value: item.id, label: item.name })));
+    const clients = agents.filter(item => item.clipboard);
+    session.providers = [...providers, ...clients];
+    const select = el('organizer-provider');
+    select.replaceChildren();
+    for (const [label, items] of [
+      ['DeepSeek · API', providers.filter(item => item.host)],
+      ['Codex · 本机 CLI', providers.filter(item => !item.host && !item.hidden)],
+      ['Codex · 默认隐藏，权限受限', providers.filter(item => item.hidden)],
+      ['客户端 · 复制提示词', clients]
+    ]) {
+      if (!items.length) continue;
+      const group = document.createElement('optgroup');
+      group.label = label;
+      setOptions(group, items.map(item => ({ value: item.id, label: item.clipboard ? item.name :
+        item.model + (item.local ? '（仅本地目录）' : '') })));
+      select.append(group);
+    }
+    setOptions(el('organizer-agent'), agents.map(item => ({ value: item.id, label: item.name + (item.clipboard ? ' · 复制' : '') })));
     setOptions(el('organizer-existing'), [{ value: '', label: '请选择项目' },
       ...projects.map(project => ({ value: project.directory, label: project.title }))]);
     el('organizer-existing').disabled = !projects.length;
-    el('organizer-provider-fields').hidden = !providers.length;
-    el('organizer-run').disabled = !providers.length;
+    if (target?.project_id) {
+      session.directory = projects.find(item => item.directory === target.project_id)?.directory;
+      el('organizer-existing').value = session.directory || '';
+      const preferred = agents.find(item => item.name === target.agent);
+      if (preferred) el('organizer-agent').value = preferred.id;
+    }
+    el('organizer-provider-fields').hidden = !session.providers.length;
+    el('organizer-run').disabled = !session.providers.length;
     setProviderNote();
     updateTarget();
-    organizerMessage(providers.length ? '' : '没有找到 CC Switch 里可用的 DeepSeek 配置。');
+    organizerMessage('');
   } catch (error) {
     if (organizer === session) organizerError(error);
   }
@@ -426,7 +537,11 @@ async function startOrganizer(source) {
 
 function setProviderNote() {
   const choice = organizer?.providers.find(item => item.id === el('organizer-provider').value);
-  el('organizer-provider-note').textContent = choice ? `仅发送这条想法到 ${choice.host} 整理。` : '';
+  el('client-result').hidden = !choice?.clipboard;
+  el('organizer-run').textContent = choice?.clipboard ? '打开客户端并复制提示词' : '生成扩充分支';
+  el('organizer-provider-note').textContent = choice?.clipboard ? '自行粘贴发送，返回后可导入结果逐项采纳。'
+    : choice?.host ? '仅发送这条想法到 ' + choice.host + '。' + (choice.local ? '在线列表未确认此型号。' : '')
+    : '通过本机 Codex 登录账号整理，使用临时只读会话。' + (choice?.hidden ? '此型号默认隐藏，账号未必可用。' : '');
 }
 
 function updateTarget() {
@@ -440,6 +555,7 @@ function updateTarget() {
     el('organizer-target').hidden = false;
     el('organizer-target').textContent = '默认在「文档 / Agent Desk Projects」下创建';
   }
+  el('organizer-launch').textContent = newProject ? '新建项目并打开对话' : '认领任务并打开对话';
   el('organizer-launch').disabled = (!newProject && !directory) || organizer.busy || !el('organizer-agent').value;
 }
 
@@ -448,12 +564,15 @@ function showReceipt(receipt) {
   el('organizer-draft').hidden = true;
   el('organizer-provider-fields').hidden = true;
   el('organizer-receipt').hidden = false;
+  const confirmation = receipt.created ? '已新建项目' : `已由 ${receipt.agent} 认领`;
   el('organizer-result').textContent = receipt.opened
-    ? `已在 ${receipt.surface} 打开「${receipt.title}」。` + (receipt.draftCopied ? ' 草稿已复制，粘贴到 Claude Code 后可编辑再发送。' : '') : '整理稿已保存到项目。';
+    ? receipt.draftCopied ? confirmation + '，已打开 ' + receipt.surface + '。提示词已复制，请粘贴后确认发送。'
+      : `${confirmation}，已在 ${receipt.surface} 打开「${receipt.title}」。` : '整理稿已保存到项目。';
   el('organizer-note').textContent = receipt.note;
   el('organizer-retry').hidden = receipt.opened;
   organizerMessage(receipt.opened ? '' : receipt.message);
   el('organizer-receipt').scrollIntoView({ block: 'nearest' });
+  void refreshBoard();
 }
 
 async function withOrganizerAction(run, success, progress) {
@@ -471,7 +590,7 @@ async function withOrganizerAction(run, success, progress) {
     organizerError(error);
   } finally {
     session.busy = false;
-    el('organizer-run').disabled = false;
+    el('organizer-run').disabled = !session.providers.length;
     el('organizer-back').disabled = false;
     el('organizer-retry').disabled = false;
     updateTarget();
@@ -480,7 +599,27 @@ async function withOrganizerAction(run, success, progress) {
 
 el('pin').addEventListener('click', () => void toggle(api.pin));
 el('fold').addEventListener('click', () => void toggle(api.fold));
-el('summary').addEventListener('click', () => void toggle(api.fold, true));
+const bar = document.querySelector('.window-bar');
+let dragPointer = null;
+bar.addEventListener('pointerdown', event => {
+  if (!el('body').hidden || event.button !== 0 || dragPointer !== null) return;
+  dragPointer = event.pointerId;
+  bar.setPointerCapture(dragPointer);
+  void api.moveCompact('start', event.screenX, event.screenY);
+});
+bar.addEventListener('pointermove', event => {
+  if (event.pointerId === dragPointer) void api.moveCompact('move', event.screenX, event.screenY);
+});
+async function finishDrag(event) {
+  if (event.pointerId !== dragPointer) return;
+  dragPointer = null;
+  const phase = event.type === 'pointerup' ? 'end' : 'cancel';
+  if (await api.moveCompact(phase, event.screenX, event.screenY)) void toggle(api.fold, true);
+}
+for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) bar.addEventListener(type, finishDrag);
+el('summary').addEventListener('click', event => {
+  if (!event.detail) void toggle(api.fold, true);
+});
 el('hide').addEventListener('click', () => void api.hide());
 el('refresh').addEventListener('click', async () => {
   try { showQuotas(await api.refresh()); }
@@ -582,14 +721,25 @@ el('idea-organizer').addEventListener('cancel', event => {
   event.preventDefault();
   if (!organizer?.busy) el('organizer-back').click();
 });
+el('project-create').addEventListener('click', () => void startOrganizer('', {}));
 el('organizer-back').addEventListener('click', () => {
+  const returnToProjects = organizer?.fromProjects;
   organizer = null;
   showOrganizer(false);
+  if (returnToProjects) activate(el('tab-projects'));
 });
 el('organizer-provider').addEventListener('change', setProviderNote);
-el('organizer-run').addEventListener('click', () => void withOrganizerAction(
-  session => api.organizeIdea(el('organizer-provider').value, session.source),
-  draft => {
+el('organizer-run').addEventListener('click', () => {
+  const id = el('organizer-provider').value;
+  if (organizer.providers.find(item => item.id === id)?.clipboard) {
+    return void withOrganizerAction(session => api.organizeClient(id, session.source),
+      result => organizerMessage(result.surface + ' 已打开，提示词已复制。请自行粘贴发送。'), '正在打开客户端…');
+  }
+  void withOrganizerAction(session => api.organizeIdea(id, session.source), showSuggestions, '正在整理想法…');
+});
+el('import-client').addEventListener('click', () => void withOrganizerAction(
+  () => api.importResult(el('client-json').value), showSuggestions, '正在读取整理结果…'));
+function showSuggestions(draft) {
     const branches = el('idea-branches');
     const suggestions = [
       { label: '整理后的标题', value: draft.title, field: 'organizer-title' },
@@ -616,9 +766,7 @@ el('organizer-run').addEventListener('click', () => void withOrganizerAction(
     el('organizer-draft').hidden = false;
     organizerMessage('');
     branches.scrollIntoView({ block: 'nearest' });
-  },
-  'DeepSeek 正在整理…'
-));
+}
 el('organizer-mode').addEventListener('change', () => {
   organizer.directory = null;
   el('organizer-existing').value = '';
@@ -657,6 +805,82 @@ el('organizer-draft').addEventListener('submit', event => {
 el('organizer-retry').addEventListener('click', () => void withOrganizerAction(
   session => api.reopenIdea(session.receipt.id), showReceipt, '正在重新打开对话…'
 ));
+
+function updateDetection() {
+  el('scan-now').disabled = checkingQuotas;
+  for (const label of document.querySelectorAll('.provider-list label')) {
+    const item = quotaItems.find(provider => provider.id === label.querySelector('input').value);
+    const status = label.querySelector('small');
+    status.classList.toggle('ready', Boolean(item));
+    status.textContent = item ? '已检测' : checkingQuotas ? '检测中' : '';
+  }
+}
+
+async function openSettings() {
+  const dialog = el('preferences');
+  if (dialog.open) return;
+  try {
+    const values = await api.preferences();
+    el('placement').value = values.placement;
+    el('rotation').value = values.rotation;
+    el('refresh-minutes').value = values.refreshMinutes;
+    el('low-quota').value = values.lowQuota;
+    el('icon-only').checked = values.iconOnly;
+    el('rotate-usage').checked = values.rotateUsage;
+    el('local-providers').replaceChildren();
+    el('live-providers').replaceChildren();
+    for (const provider of values.providers) {
+      const label = element('label', '', provider.name);
+      const input = element('input');
+      input.type = 'checkbox';
+      input.value = provider.id;
+      input.checked = !values.disabledProviders.includes(provider.id);
+      label.append(element('small'), input);
+      el(provider.offline ? 'local-providers' : 'live-providers').append(label);
+    }
+    updateDetection();
+    el('settings-status').textContent = '';
+    dialog.showModal();
+    dialog.querySelector('.settings-body').scrollTop = 0;
+    void api.settingsActive(true);
+  } catch (error) { notice(errorMessage(error)); }
+}
+
+function savePreferences() {
+  const disabledProviders = [...document.querySelectorAll('.provider-list input:not(:checked)')].map(node => node.value);
+  return api.savePreferences({
+    disabledProviders, rotation: Number(el('rotation').value), placement: el('placement').value,
+    refreshMinutes: Number(el('refresh-minutes').value), lowQuota: Number(el('low-quota').value),
+    iconOnly: el('icon-only').checked, rotateUsage: el('rotate-usage').checked
+  });
+}
+
+api.onSettings(openSettings);
+el('settings-button').addEventListener('click', openSettings);
+el('preferences-cancel').addEventListener('click', () => el('preferences').close());
+el('preferences').addEventListener('close', () => void api.settingsActive(false));
+el('preferences-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  try {
+    await savePreferences();
+    el('preferences').close();
+  } catch (error) { el('settings-status').textContent = errorMessage(error); }
+});
+el('scan-now').addEventListener('click', async () => {
+  el('scan-now').disabled = true;
+  el('settings-status').textContent = '正在扫描…';
+  try {
+    await savePreferences();
+    const result = await api.refresh();
+    showQuotas(result);
+    el('settings-status').textContent = `已保存 · 检测到 ${result.items.length} 家`;
+  } catch (error) { el('settings-status').textContent = errorMessage(error); }
+  finally { el('scan-now').disabled = false; }
+});
+el('open-analytics').addEventListener('click', async () => {
+  try { el('settings-status').textContent = await api.analytics(); }
+  catch (error) { el('settings-status').textContent = errorMessage(error); }
+});
 
 function reportComposerFocus() {
   const focused = document.activeElement?.matches('#idea-text, #idea-organizer input, #idea-organizer textarea');
@@ -697,4 +921,6 @@ api.onBoard(refreshVisibleBoard);
 void api.widget().then(setWidget);
 void api.quotas().then(showQuotas);
 document.addEventListener('visibilitychange', refreshVisibleBoard);
+document.addEventListener('visibilitychange', updateResetTimes);
+setInterval(updateResetTimes, 15000);
 setInterval(refreshVisibleBoard, 2500);

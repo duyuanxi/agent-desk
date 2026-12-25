@@ -9,6 +9,38 @@ const { folderName, ideaProjects } = require('../src/idea-projects.cjs');
 const { deskStorage } = require('../src/storage.cjs');
 const { agentLaunch, terminalCommand } = require('../src/agent-launch.cjs');
 
+test('online DeepSeek models are deduplicated, selectable and cached without credentials', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'desk-catalog-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const database = path.join(root, 'cc-switch.db');
+  providerFixture(database);
+  const { deepSeekModels } = require('../src/deepseek.cjs');
+  const cache = {};
+  const list = await deepSeekModels(database, async () => ({ ok: true, json: async () => ({
+    data: [{ id: 'deepseek-v4-pro' }, { id: 'deepseek-flash' }]
+  }) }), cache, (id, names) => { cache[id] = names; });
+  assert.equal(list.filter(x => x.model === 'deepseek-v4-pro').length, 1);
+  assert.equal(JSON.stringify([cache, list]).includes('fixture-secret'), false);
+  const offline = await deepSeekModels(database, async () => ({ ok: false }), cache);
+  assert.ok(offline.some(x => x.model === 'deepseek-flash' && x.local));
+  let selected;
+  await organizeIdea('local-profile', '书单', { database, model: 'deepseek-flash', request: async (_, options) => {
+    selected = JSON.parse(options.body).model;
+    return { ok: true, json: async () => ({ choices: [{ message: { content: JSON.stringify({ title: '书单', brief: '阅读', steps: [] }) } }] }) };
+  } });
+  assert.equal(selected, 'deepseek-flash');
+});
+
+test('web handoff keeps the draft and directory out of the URL', async () => {
+  let url, draft;
+  const launch = agentLaunch(() => ({}), value => { url = value; }, value => { draft = value; });
+  const entry = await launch.prepare('deepseek', true);
+  const result = await launch.open({ ...entry, created: true, directory: 'private-folder', content: 'private-draft' });
+  assert.equal(url, 'https://chat.deepseek.com/');
+  assert.ok(draft.includes('private-folder') && draft.includes('private-draft'));
+  assert.equal(result.draftCopied, true);
+});
+
 function providerFixture(filename) {
   const db = new DatabaseSync(filename);
   try {
@@ -100,7 +132,13 @@ test('new projects get safe names and retrying a launch reuses the prepared dire
   assert.equal(existing.directory, result.directory);
   assert.notEqual(existing.note, result.note);
   assert.deepEqual((await fs.readdir(parent)).sort(), ['阅读 清单', '阅读 清单 (2)']);
-  assert.equal((await store.board()).projects.length, 1);
+  const board = await store.board();
+  assert.equal(board.projects.length, 1);
+  assert.equal(board.projects[0].title, '阅读 清单 (2)');
+  assert.equal(board.assignments.length, 1);
+  assert.equal(board.assignments[0].agent, 'Codex');
+  assert.equal(board.assignments[0].directory, result.directory);
+  assert.equal(board.assignments[0].note, existing.note);
 });
 
 test('the terminal launcher sends user names and paths as data', () => {

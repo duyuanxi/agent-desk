@@ -15,7 +15,11 @@ Windows x64 桌面工作台，查看项目进度、跨会话交接、服务额�
 
 程序会在本机读取 Codex 和 Claude Code 会话以提取任务及交接信息，数据存放在 `%LOCALAPPDATA%\AgentDesk\v1`。项目上报与交接读取使用随附的 `desk.exe`。安装包不包含第三方 Agent 客户端、账号或密钥。
 
-额度查询会调用已安装的 CLI 和已配置的服务。通过 CC Switch 使用 DeepSeek 需自行配置账号并联网。主动整理想法或提炼历史摘要会将相应内容发送至 DeepSeek。详见[桌面使用说明](desktop/README.md)。
+- 额度查询会调用已安装的 CLI 和已配置的服务。DeepSeek 使用当前用户在 CC Switch 中配置的官方服务。主动提炼历史摘要会将选中会话的片段发给 DeepSeek。
+- 整理想法时可选 DeepSeek 或本机已登录的 Codex，选中的想法会交给相应服务。选择复制提示词时，内容会写入系统剪贴板，由你粘贴发送。
+- WorkBuddy、CodeBuddy、Qoder、TRAE CLI 和 Command Code 的用量来自本机日志。连接 WorkBuddy 积分后，应用通过独立的持久化浏览器会话读取官方页面显示的积分。可在托盘菜单断开并清除该会话的存储数据。
+
+详见[桌面使用说明](desktop/README.md)。
 
 ## 从源码构建
 

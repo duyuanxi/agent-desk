@@ -59,6 +59,7 @@ function deskStorage(root) {
   const ideas = path.join(root, 'ideas');
   const archive = path.join(root, 'archived-ideas');
   const projects = path.join(root, 'projects');
+  const assignments = path.join(root, 'assignments');
   let pendingChange = Promise.resolve();
 
   function withIdeaChange(operation) {
@@ -74,17 +75,25 @@ function deskStorage(root) {
 
   return {
     async board() {
-      const [active, archived, projectList] = await Promise.all([
+      const [active, archived, projectList, claims] = await Promise.all([
         readRecords(ideas, 'created_at', isIdea),
         readRecords(archive, 'created_at', isIdea),
-        readRecords(projects, 'updated_at', isProject)
+        readRecords(projects, 'updated_at', isProject),
+        readRecords(assignments, 'created_at', item => isDate(item.created_at) && isText(item.task)
+          && isText(item.directory) && isText(item.agent))
       ]);
       return {
         ideas: active.records,
         archive: archived.records,
         projects: projectList.records,
-        unreadable: active.unreadable + archived.unreadable + projectList.unreadable
+        assignments: claims.records,
+        unreadable: active.unreadable + archived.unreadable + projectList.unreadable + claims.unreadable
       };
+    },
+    async assignTask({ id, agent, directory, task, note }) {
+      await writeJson(path.join(assignments, id + '.json'), {
+        id, agent, directory, task, note, created_at: new Date().toISOString()
+      });
     },
     async planNewProject({ agent, directory, title, summary, steps }) {
       // Match the Skill's JSON encoding of [agent, project_id] so its next update replaces this record.
